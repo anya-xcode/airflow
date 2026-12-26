@@ -451,16 +451,16 @@ class TestSFTPClientPool:
         assert state.semaphore._value == pool.pool_size
 
     @pytest.mark.parametrize(
-        "error",
+        ("error", "expected_attempts"),
         [
-            pytest.param(ChannelOpenError(OPEN_CONNECT_FAILED, "Session refused"), id="sftp-refused"),
-            pytest.param(asyncio.CancelledError(), id="cancelled"),
+            pytest.param(ChannelOpenError(OPEN_CONNECT_FAILED, "Session refused"), 3, id="sftp-refused"),
+            pytest.param(asyncio.CancelledError(), 1, id="cancelled"),
         ],
     )
     @pytest.mark.asyncio
     @mock.patch.object(SFTPHookAsync, "_get_conn", autospec=True)
     async def test_acquire_closes_ssh_connection_and_frees_slot_when_sftp_fails_to_start(
-        self, mock_get_conn, error, monkeypatch
+        self, mock_get_conn, error, expected_attempts, monkeypatch
     ):
         ssh_conns = []
 
@@ -472,12 +472,13 @@ class TestSFTPClientPool:
 
         mock_get_conn.side_effect = connect
         pool = SFTPClientPool("sftp_refused_conn", pool_size=1)
+        monkeypatch.setattr(pool, "_create_connection_max_retries", 2)
         monkeypatch.setattr(pool, "_create_connection_retry_base_delay", 0)
 
         with pytest.raises(type(error)):
             await pool.acquire()
 
-        assert ssh_conns
+        assert len(ssh_conns) == expected_attempts
         for ssh_conn in ssh_conns:
             ssh_conn.close.assert_called_once_with()
         state = pool._get_loop_state()
