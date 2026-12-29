@@ -292,6 +292,33 @@ class TestIntegrationFTPHook:
         conn.login.assert_called_once_with("user", "pass123")
         conn.set_pasv.assert_called_once_with(True)
 
+    @pytest.mark.parametrize("failed_step", ["connect", "login", "set_pasv"])
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    @mock.patch("ftplib.FTP", autospec=True)
+    def test_ftp_discards_failed_setup(self, mock_ftp, failed_step, cleanup_fails):
+        conn = mock_ftp.return_value
+        setup_error = OSError("setup failed")
+        getattr(conn, failed_step).side_effect = [setup_error, None]
+        if cleanup_fails:
+            conn.close.side_effect = OSError("cleanup failed")
+        hook = fh.FTPHook("ftp_custom_port_and_login")
+
+        with pytest.raises(OSError, match="setup failed") as error:
+            hook.get_conn()
+
+        assert error.value is setup_error
+        assert hook.conn is None
+        conn.close.assert_called_once_with()
+        assert hook.get_conn() is conn
+        assert hook.get_conn() is conn
+        assert mock_ftp.call_count == 2
+        conn.close.assert_called_once_with()
+
+    @mock.patch("socket.create_connection", autospec=True, side_effect=ConnectionRefusedError("refused"))
+    def test_ftp_context_manager_raises_connection_error(self, _mock_create_connection):
+        with pytest.raises(ConnectionRefusedError, match="refused"), fh.FTPHook("ftp_passive") as hook:
+            hook.get_conn()
+
     @pytest.mark.parametrize("connection_id", ["ftp_passive", "ftp_encoding"])
     @pytest.mark.parametrize("failed_step", ["set_pasv", "prot_p"])
     @pytest.mark.parametrize("cleanup_fails", [False, True])
