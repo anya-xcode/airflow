@@ -27,9 +27,13 @@ from googleapiclient.errors import HttpError
 from paramiko.ssh_exception import SSHException
 
 from airflow.models import Connection
-from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.google.cloud.hooks.compute_ssh import ComputeEngineSSHHook
+from airflow.providers.common.compat.sdk import AirflowException, AirflowTaskTimeout
+from airflow.providers.google.cloud.hooks.compute_ssh import (
+    ComputeEngineSSHHook,
+    _GCloudAuthorizedSSHClient,
+)
 from airflow.providers.google.cloud.hooks.os_login import OSLoginHook
+from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
 
 TEST_PROJECT_ID = "test-project-id"
 
@@ -40,6 +44,51 @@ EXTERNAL_IP = "192.3.3.3"
 TEST_PUB_KEY = "root:NAME AYZ root"
 TEST_PUB_KEY2 = "root:NAME MNJ root"
 IMPERSONATION_CHAIN = "SERVICE_ACCOUNT"
+
+
+class TestGCloudAuthorizedSSHClient:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(SSHException("refused"), id="login-refused"),
+            pytest.param(OSError("unreachable"), id="host-unreachable"),
+            pytest.param(AirflowTaskTimeout("timeout"), id="task-timeout"),
+        ],
+    )
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    @mock.patch("paramiko.SSHClient.close", autospec=True)
+    @mock.patch("paramiko.SSHClient.connect", autospec=True)
+    def test_failed_connect_cleans_up(self, mock_connect, mock_close, cleanup_fails, error):
+        mock_connect.side_effect = error
+        if cleanup_fails:
+            mock_close.side_effect = ProcessLookupError("tunnel already gone")
+        google_hook = mock.create_autospec(GoogleBaseHook, instance=True)
+        gcloud_authorization = google_hook.provide_authorized_gcloud.return_value
+        client = _GCloudAuthorizedSSHClient(google_hook)
+
+        with pytest.raises(type(error)) as raised:
+            client.connect(hostname="host")
+
+        assert raised.value is error
+        mock_close.assert_called_once_with(client)
+        gcloud_authorization.__exit__.assert_called_once_with(None, None, None)
+
+    @mock.patch("paramiko.SSHClient.close", autospec=True)
+    @mock.patch("paramiko.SSHClient.connect", autospec=True)
+    def test_successful_connect_stays_open_until_closed(self, mock_connect, mock_close):
+        google_hook = mock.create_autospec(GoogleBaseHook, instance=True)
+        gcloud_authorization = google_hook.provide_authorized_gcloud.return_value
+        client = _GCloudAuthorizedSSHClient(google_hook)
+
+        client.connect(hostname="host")
+
+        mock_close.assert_not_called()
+        gcloud_authorization.__exit__.assert_not_called()
+
+        client.close()
+
+        mock_close.assert_called_once_with(client)
+        gcloud_authorization.__exit__.assert_called_once_with(None, None, None)
 
 
 class TestComputeEngineHookWithPassedProjectId:

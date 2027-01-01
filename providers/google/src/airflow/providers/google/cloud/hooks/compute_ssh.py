@@ -19,6 +19,7 @@ from __future__ import annotations
 import random
 import shlex
 import time
+from contextlib import suppress
 from functools import cached_property
 from io import StringIO
 from typing import Any
@@ -57,7 +58,14 @@ class _GCloudAuthorizedSSHClient(paramiko.SSHClient):
     def connect(self, *args, **kwargs):
         self.decorator = self.google_hook.provide_authorized_gcloud()
         self.decorator.__enter__()
-        return super().connect(*args, **kwargs)
+        try:
+            return super().connect(*args, **kwargs)
+        except BaseException:
+            # The caller retries with a new client, so nothing else ends this attempt's IAP tunnel
+            # or restores the gcloud configuration.
+            with suppress(Exception):
+                self.close()
+            raise
 
     def close(self):
         if self.decorator:
